@@ -41,6 +41,8 @@ const RopeApi = (() => {
     addReading: (id, body) =>
       req(`/api/twist/runs/${id}/readings`, { method: "POST", body: JSON.stringify(body) }),
     closeRun: (id) => req(`/api/twist/runs/${id}/close`, { method: "POST" }),
+    closeEdges: (id) => req(`/api/twist/runs/${id}/close-edges`),
+    reconcile: (id) => req(`/api/reconcile/${id}`),
     machines: () => req("/api/twist/machines"),
     reels: () => req("/api/reels"),
     createReel: (body) => req("/api/reels", { method: "POST", body: JSON.stringify(body) }),

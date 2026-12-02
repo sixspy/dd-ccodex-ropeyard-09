@@ -120,6 +120,27 @@ const ViewTwistBoard = {
         <label>张力N<input type="number" v-model.number="readForm.tension_n"/></label>
         <button class="btn" @click="addReading">记读数</button>
       </div>
+      <div class="panel" style="margin:10px 0">
+        <h2>结批卷盘边 · {{ detail.close_edges.length }}/{{ detail.expected_edge_count }}</h2>
+        <p v-if="detail.run.closed && !detail.edge_complete" style="color:#ff7b72;font-weight:600">
+          ⚠ 已结批但卷盘边缺行（应 {{ detail.expected_edge_count }} 实 {{ detail.close_edges.length }}），账实不齐，禁止按齐套放行
+        </p>
+        <p v-else-if="detail.run.closed && detail.edge_complete" style="color:#7ee787;font-weight:600">
+          ✓ 结批双写齐套：主档与卷盘边同事务落库
+        </p>
+        <table>
+          <thead><tr><th>边号</th><th>纱锭ID</th><th>喂入米</th><th>状态</th><th>落边时间</th></tr></thead>
+          <tbody>
+            <tr v-for="e in detail.close_edges" :key="e.id">
+              <td>{{ e.edge_code }}</td><td>{{ e.spool_id }}</td>
+              <td>{{ e.meters_fed }}</td><td>{{ e.status }}</td><td>{{ e.created_at }}</td>
+            </tr>
+            <tr v-if="!detail.close_edges.length">
+              <td colspan="5" style="color:#9aadc2">尚无结批边（未结批或双写缺边）</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
       <table>
         <thead><tr><th>序</th><th>捻度</th><th>张力</th><th>来源</th><th>时间</th></tr></thead>
         <tbody>

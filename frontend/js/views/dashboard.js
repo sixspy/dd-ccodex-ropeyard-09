@@ -29,6 +29,21 @@ const ViewDashboard = {
       </div>
     </div>
     <div class="panel" v-if="data">
+      <h2>结批双写对账</h2>
+      <p v-if="data.close_edge_alarm_count === 0" style="color:#7ee787;font-weight:600">
+        ✓ 全部已结批机次的主档与卷盘边同事务齐套，无缺边
+      </p>
+      <table v-else>
+        <thead><tr><th>机次</th><th>应落边</th><th>实落边</th><th>缺边纱锭ID</th><th>判定</th></tr></thead>
+        <tbody>
+          <tr v-for="a in data.close_edge_alarms" :key="a.run_id" style="color:#ff7b72">
+            <td>{{ a.run_code }}</td><td>{{ a.expected }}</td><td>{{ a.actual }}</td>
+            <td>{{ a.missing.join(', ') || '全缺' }}</td><td>✗ 缺边假绿拦截</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="panel" v-if="data">
       <h2>手册要点</h2>
       <table>
         <thead><tr><th>条目</th><th>说明</th></tr></thead>

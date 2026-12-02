@@ -8,6 +8,9 @@ const ViewReelBay = {
       form: { reel_code: "", run_id: null, length_m: 1000, diameter_mm: 16, require_closed: true },
       bayForm: { reel_id: null, bay_code: "" },
       runs: [],
+      edges: [],
+      reconForm: { run_id: null },
+      recon: null,
     };
   },
   async mounted() {
@@ -19,8 +22,16 @@ const ViewReelBay = {
         const r = await RopeApi.reels();
         this.items = r.items || [];
         this.inv = r.inventory;
+        this.edges = r.close_edges || [];
         this.bays = (await RopeApi.bays()).items || [];
         this.runs = (await RopeApi.twistRuns()).items || [];
+      } catch (e) {
+        this.$emit("msg", e.message);
+      }
+    },
+    async reconcile() {
+      try {
+        this.recon = (await RopeApi.reconcile(Number(this.reconForm.run_id))).data;
       } catch (e) {
         this.$emit("msg", e.message);
       }
@@ -80,6 +91,41 @@ const ViewReelBay = {
           </tr>
         </tbody>
       </table>
+    </div>
+    <div class="panel">
+      <h2>结批卷盘边（结批同事务双写）</h2>
+      <table>
+        <thead><tr><th>边号</th><th>机次</th><th>纱锭</th><th>喂入米</th><th>状态</th><th>落边时间</th></tr></thead>
+        <tbody>
+          <tr v-for="e in edges" :key="e.id">
+            <td>{{ e.edge_code }}</td><td>{{ e.run_id }}</td><td>{{ e.spool_id }}</td>
+            <td>{{ e.meters_fed }}</td><td>{{ e.status }}</td><td>{{ e.created_at }}</td>
+          </tr>
+          <tr v-if="!edges.length"><td colspan="6" style="color:#9aadc2">尚无结批边</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="panel">
+      <h2>机次对账（齐套灯由边表完整性驱动）</h2>
+      <div class="row">
+        <label>机次
+          <select v-model="reconForm.run_id">
+            <option :value="null">选择</option>
+            <option v-for="r in runs" :key="r.id" :value="r.id">{{ r.run_code }}{{ r.closed?'·已结':'·未结' }}</option>
+          </select>
+        </label>
+        <button class="btn" @click="reconcile">对账</button>
+      </div>
+      <div v-if="recon" style="margin-top:10px">
+        <p :style="recon.ok ? 'color:#7ee787;font-weight:600' : 'color:#ff7b72;font-weight:600'">
+          {{ recon.ok ? '✓ 齐套' : '✗ 账实不齐（缺边或长度差超带）' }}
+          ｜边 {{ recon.edge_count }}/{{ recon.expected_edge_count }}
+          ｜喂入 {{ recon.meters_fed }}m ｜卷盘 {{ recon.reel_length_m }}m ｜差 {{ recon.length_gap_m }}m
+        </p>
+        <p v-if="recon.edge_gaps && recon.edge_gaps.length" style="color:#ff7b72">
+          缺边纱锭：<span v-for="g in recon.edge_gaps" :key="g.spool_id">{{ g.spool_code }} </span>
+        </p>
+      </div>
     </div>
     <div class="panel">
       <h2>入线架</h2>

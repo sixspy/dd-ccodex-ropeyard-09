@@ -164,17 +164,42 @@ def feed_meters(conn: sqlite3.Connection, run_id: int, spool_id: int, meters: fl
 
 
 def close_run(conn: sqlite3.Connection, run_id: int, actor: str) -> dict:
+    """机次结批：正式主档与正式卷盘边表同一数据库事务双写（写路径甲，唯一写口）。
+
+    不设影子轨：边表先沉匣、升正再迁入的乙写法不在本仓启用，禁止双轨并行。
+    本函数只在当前连接的同一事务内做写操作，提交/回滚由调用方（路由层）统一负责；
+    任一边表或主档写失败都抛出，路由层 rollback 后主档与边表同败、零脏增。
+
+    并发互斥不靠手工 BEGIN（本仓为共享单连接、统一延迟事务），而由三层保证：
+    连接级 busy_timeout 让后到者等待、yard_locks 的 UNIQUE 撞键归一为业务 RuleError、
+    reel_close_edges 的 UNIQUE(run_id, spool_id) 作为重边最后防线。
+    """
     run = get_run(conn, run_id)
     if not run:
         raise RuleError("机次不存在")
-    if int(run["closed"]):
-        return run
+    # 注意：不在此处做 closed 早返回。结批互斥判定必须置于 yard 业务锁保护内，
+    # 否则两个并发请求会在加锁前同时通过 closed==0 检查，造成无锁双成。
     readings = list_readings(conn, run_id)
     if len(readings) < 2:
         raise RuleError("至少两笔捻度读数方可结批")
+
+    from backend import reel_svc  # 延迟导入，避免 twist<->reel 模块级环依赖
+
     key = locks_svc.run_lock_key(run_id)
-    locks_svc.acquire(conn, key, actor, "机次结批")
+    locks_svc.acquire(conn, key, actor, "机次结批双写")
     try:
+        # 取锁后在锁保护下重检主档：并发排队的后到者/重复结批在此撞上已结批即互斥拒绝，
+        # 保证同一结批写段只被一路执行，主档与边表不会双写。
+        locked_run = get_run(conn, run_id)
+        if not locked_run:
+            raise RuleError("机次不存在")
+        if int(locked_run["closed"]):
+            raise RuleError(f"机次 {run_id} 已结批，重复/并发结批被互斥拒绝")
+        spool_ids = [int(l["spool_id"]) for l in list_links(conn, run_id)]
+        if not spool_ids:
+            raise RuleError("机次未绑定纱锭，禁止结批")
+        # 先落正式卷盘边，再翻主档；两者同一事务，边失败则主档绝不先结批
+        edges = reel_svc.write_close_edges(conn, run_id, spool_ids, actor)
         conn.execute(
             "UPDATE twist_runs SET closed=1, status=?, closed_at=?, operator=? WHERE id=?",
             ("已结批", _now(), actor, run_id),
@@ -183,8 +208,15 @@ def close_run(conn: sqlite3.Connection, run_id: int, actor: str) -> dict:
             "UPDATE machines SET status=? WHERE id=?",
             ("空闲", run["machine_id"]),
         )
-        audit_svc.write(conn, actor, "close_run", run["run_code"], f"readings={len(readings)}")
+        audit_svc.write(
+            conn,
+            actor,
+            "close_run",
+            run["run_code"],
+            f"readings={len(readings)} edges={len(edges)}",
+        )
     finally:
+        # 锁的删除与业务写同事务；失败时随路由层 rollback 一并撤销，不留持锁
         locks_svc.release(conn, key, actor)
     return get_run(conn, run_id)  # type: ignore[return-value]
 
@@ -193,11 +225,20 @@ def run_detail(conn: sqlite3.Connection, run_id: int) -> dict[str, Any]:
     run = get_run(conn, run_id)
     if not run:
         raise RuleError("机次不存在")
+    from backend import reel_svc
+
+    links = list_links(conn, run_id)
+    edges = reel_svc.list_close_edges(conn, run_id)
+    expected = reel_svc.expected_edge_spool_ids(conn, run_id)
     return {
         "run": run,
         "readings": list_readings(conn, run_id),
-        "links": list_links(conn, run_id),
+        "links": links,
         "avg_tpi": _avg_tpi(list_readings(conn, run_id)),
+        "close_edges": edges,
+        "expected_edge_count": len(expected),
+        "edge_complete": bool(expected)
+        and {int(e["spool_id"]) for e in edges} == set(expected),
     }
 
 

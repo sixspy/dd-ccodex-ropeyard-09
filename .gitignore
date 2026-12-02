@@ -1,0 +1,24 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# pytest / 本地缓存
+.pytest_cache/
+
+# 本地运行库（保留种子库 data/ropeyard.db 的纳管，临时库一律忽略）
+*.db
+!data/ropeyard.db
+
+# 系统/编辑器
+.DS_Store
+*.swp
+**/__pycache__/
+*.pyc
+data/*.db
+data/test_*.db
+**/*.db
+**/*.bak
+data/*.db-shm
+data/*.db-wal

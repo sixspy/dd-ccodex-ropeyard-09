@@ -97,6 +97,81 @@ def inventory(conn: sqlite3.Connection) -> dict[str, Any]:
     }
 
 
+def list_close_edges(conn: sqlite3.Connection, run_id: int | None = None) -> list[dict]:
+    """正式卷盘边表读数。run_id 为空则读全部边。"""
+    if run_id is None:
+        return rows_dict(conn.execute("SELECT * FROM reel_close_edges ORDER BY id").fetchall())
+    return rows_dict(
+        conn.execute(
+            "SELECT * FROM reel_close_edges WHERE run_id=? ORDER BY spool_id",
+            (run_id,),
+        ).fetchall()
+    )
+
+
+def write_close_edges(
+    conn: sqlite3.Connection,
+    run_id: int,
+    spool_ids: list[int],
+    actor: str,
+) -> list[dict]:
+    """结批双写的卷盘边表写口：一机次一纱锭仅一条正式边。
+
+    与机次主档处于同一数据库事务内调用；本函数只做落边，提交/回滚由结批写路径统一负责。
+    同机次同纱锭唯一约束是重边的最后防线，撞键归一为业务 RuleError。
+    """
+    from backend import twist_svc  # 延迟导入，避免 reel<->twist 模块级环依赖
+
+    run = twist_svc.get_run(conn, run_id)
+    if not run:
+        raise RuleError("机次不存在")
+    if not spool_ids:
+        raise RuleError("结批边表无纱锭可落边")
+    now = _now()
+    rows: list[tuple[Any, ...]] = []
+    seen: set[int] = set()
+    for sid in spool_ids:
+        sid = int(sid)
+        if sid in seen:
+            raise RuleError(f"纱锭 {sid} 重复落边")
+        seen.add(sid)
+        link = row_dict(
+            conn.execute(
+                "SELECT meters_fed FROM twist_spool_links WHERE run_id=? AND spool_id=?",
+                (run_id, sid),
+            ).fetchone()
+        )
+        if not link:
+            raise RuleError(f"纱锭 {sid} 未绑定本机次，禁止落卷盘边")
+        edge_code = f"EDGE-RUN{run_id}-SP{sid}"
+        rows.append((edge_code, run_id, sid, float(link["meters_fed"]), "待落盘", now))
+    try:
+        conn.executemany(
+            "INSERT INTO reel_close_edges(edge_code,run_id,spool_id,meters_fed,status,created_at) "
+            "VALUES(?,?,?,?,?,?)",
+            rows,
+        )
+    except sqlite3.IntegrityError as e:
+        raise RuleError("卷盘边表落边冲突，禁止重边") from e
+    audit_svc.write(
+        conn,
+        actor,
+        "write_close_edges",
+        run["run_code"],
+        f"run={run_id} edges={len(rows)}",
+    )
+    return list_close_edges(conn, run_id)
+
+
+def expected_edge_spool_ids(conn: sqlite3.Connection, run_id: int) -> list[int]:
+    """机次结批应落边的纱锭集合（来自正式配组链接）。"""
+    rows = conn.execute(
+        "SELECT spool_id FROM twist_spool_links WHERE run_id=? ORDER BY spool_id",
+        (run_id,),
+    ).fetchall()
+    return [int(r["spool_id"]) for r in rows]
+
+
 def _group_status(reels: list[dict]) -> dict[str, int]:
     out: dict[str, int] = {}
     for r in reels:

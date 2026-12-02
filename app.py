@@ -1,7 +1,9 @@
 """ropeyard · 缆绳捻制台 FastAPI 入口。"""
 from __future__ import annotations
 
+import functools
 import sqlite3
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -43,6 +45,28 @@ def conn() -> sqlite3.Connection:
     if _conn is None:
         _conn = bootstrap()
     return _conn
+
+
+# 本服务为单进程、共享单一 SQLite 连接。多线程写请求必须整体串行，
+# 否则一个请求的 rollback 会撤销同一连接上另一请求尚未隔离的写入。
+# 这把进程写锁保证任一时刻只有一个写事务在该连接上交错执行；
+# 每机次 yard_locks 业务锁则负责表达跨请求的结批/裁切互斥语义。
+_write_guard = threading.RLock()
+
+
+def serialized_write(fn):
+    @functools.wraps(fn)
+    def _wrapper(*args, **kwargs):
+        with _write_guard:
+            try:
+                return fn(*args, **kwargs)
+            except Exception:
+                # 任一写步骤失败：回滚该连接上的开放事务，主档/边表同败、零脏增，
+                # 且不让脏事务泄漏到串行队列里的下一个写请求。
+                conn().rollback()
+                raise
+
+    return _wrapper
 
 
 @app.on_event("startup")
@@ -162,6 +186,7 @@ class LotBody(BaseModel):
 
 
 @app.post("/api/yarn/lots")
+@serialized_write
 def api_yarn_create(
     body: LotBody,
     authorization: str | None = Header(None),
@@ -180,6 +205,7 @@ class LotPatch(BaseModel):
 
 
 @app.patch("/api/yarn/lots/{lot_id}")
+@serialized_write
 def api_yarn_patch(
     lot_id: int,
     body: LotPatch,
@@ -193,6 +219,7 @@ def api_yarn_patch(
 
 
 @app.post("/api/yarn/lots/{lot_id}/lock")
+@serialized_write
 def api_yarn_lock(
     lot_id: int,
     authorization: str | None = Header(None),
@@ -222,6 +249,7 @@ class SpoolBody(BaseModel):
 
 
 @app.post("/api/yarn/spools")
+@serialized_write
 def api_spool_add(
     body: SpoolBody,
     authorization: str | None = Header(None),
@@ -272,6 +300,7 @@ class OpenRunBody(BaseModel):
 
 
 @app.post("/api/twist/runs")
+@serialized_write
 def api_open_run(
     body: OpenRunBody,
     authorization: str | None = Header(None),
@@ -299,6 +328,7 @@ class ReadingBody(BaseModel):
 
 
 @app.post("/api/twist/runs/{run_id}/readings")
+@serialized_write
 def api_add_reading(
     run_id: int,
     body: ReadingBody,
@@ -319,6 +349,7 @@ class FeedBody(BaseModel):
 
 
 @app.post("/api/twist/runs/{run_id}/feed")
+@serialized_write
 def api_feed(
     run_id: int,
     body: FeedBody,
@@ -332,6 +363,7 @@ def api_feed(
 
 
 @app.post("/api/twist/runs/{run_id}/close")
+@serialized_write
 def api_close_run(
     run_id: int,
     authorization: str | None = Header(None),
@@ -357,7 +389,12 @@ def api_reels(
     x_token: str | None = Header(None),
 ):
     _user(authorization, x_token)
-    return {"ok": True, "items": reel_svc.list_reels(conn(), run_id), "inventory": reel_svc.inventory(conn())}
+    return {
+        "ok": True,
+        "items": reel_svc.list_reels(conn(), run_id),
+        "inventory": reel_svc.inventory(conn()),
+        "close_edges": reel_svc.list_close_edges(conn(), run_id),
+    }
 
 
 class ReelBody(BaseModel):
@@ -369,6 +406,7 @@ class ReelBody(BaseModel):
 
 
 @app.post("/api/reels")
+@serialized_write
 def api_create_reel(
     body: ReelBody,
     authorization: str | None = Header(None),
@@ -393,6 +431,7 @@ class BayAssign(BaseModel):
 
 
 @app.post("/api/reels/{reel_id}/bay")
+@serialized_write
 def api_reel_bay(
     reel_id: int,
     body: BayAssign,
@@ -427,6 +466,7 @@ class ProofBody(BaseModel):
 
 
 @app.post("/api/proof/tests")
+@serialized_write
 def api_proof_create(
     body: ProofBody,
     authorization: str | None = Header(None),
@@ -446,6 +486,7 @@ def api_proof_create(
 
 
 @app.post("/api/proof/tests/{test_id}/promote")
+@serialized_write
 def api_proof_promote(
     test_id: int,
     authorization: str | None = Header(None),
@@ -489,6 +530,7 @@ class CutBody(BaseModel):
 
 
 @app.post("/api/cut/orders")
+@serialized_write
 def api_cut_create(
     body: CutBody,
     authorization: str | None = Header(None),
@@ -508,6 +550,7 @@ def api_cut_create(
 
 
 @app.post("/api/cut/orders/{order_id}/promote")
+@serialized_write
 def api_cut_promote(
     order_id: int,
     authorization: str | None = Header(None),
@@ -537,6 +580,7 @@ class StubBody(BaseModel):
 
 
 @app.post("/api/stubs/torque")
+@serialized_write
 def api_stub_torque(
     body: StubBody,
     authorization: str | None = Header(None),
@@ -549,6 +593,7 @@ def api_stub_torque(
 
 
 @app.post("/api/stubs/dens")
+@serialized_write
 def api_stub_dens(
     body: StubBody,
     authorization: str | None = Header(None),
@@ -603,6 +648,16 @@ def api_reconcile(
 ):
     _user(authorization, x_token)
     return {"ok": True, "data": reports_svc.reconcile_run(conn(), run_id)}
+
+
+@app.get("/api/twist/runs/{run_id}/close-edges")
+def api_close_edges(
+    run_id: int,
+    authorization: str | None = Header(None),
+    x_token: str | None = Header(None),
+):
+    _user(authorization, x_token)
+    return {"ok": True, "items": reel_svc.list_close_edges(conn(), run_id)}
 
 
 @app.get("/api/calc/scenarios")

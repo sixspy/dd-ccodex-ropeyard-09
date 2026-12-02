@@ -20,9 +20,11 @@ def db_path() -> Path:
 def connect(path: Path | None = None) -> sqlite3.Connection:
     p = path or db_path()
     p.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(p), check_same_thread=False)
+    conn = sqlite3.connect(str(p), check_same_thread=False, timeout=8.0)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
+    # 并发结批抢写时让后到者等待而非立刻 SQLITE_BUSY
+    conn.execute("PRAGMA busy_timeout = 8000")
     return conn
 
 
@@ -106,6 +108,17 @@ CREATE TABLE IF NOT EXISTS reels (
   status TEXT NOT NULL DEFAULT '待检',
   rack_bay TEXT DEFAULT '',
   created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS reel_close_edges (
+  id INTEGER PRIMARY KEY,
+  edge_code TEXT NOT NULL UNIQUE,
+  run_id INTEGER NOT NULL REFERENCES twist_runs(id),
+  spool_id INTEGER NOT NULL REFERENCES yarn_spools(id),
+  meters_fed REAL NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT '待落盘',
+  created_at TEXT NOT NULL,
+  UNIQUE(run_id, spool_id)
 );
 
 CREATE TABLE IF NOT EXISTS proof_tests (
@@ -270,6 +283,12 @@ def seed_if_empty(conn: sqlite3.Connection, fixture: Path | None = None) -> None
         "INSERT INTO reels(id,reel_code,run_id,length_m,residual_m,diameter_mm,status,rack_bay,created_at) VALUES(?,?,?,?,?,?,?,?,?)",
         [tuple(x) for x in data["reels"]],
     )
+    if data.get("reel_close_edges"):
+        _ins_many(
+            conn,
+            "INSERT INTO reel_close_edges(id,edge_code,run_id,spool_id,meters_fed,status,created_at) VALUES(?,?,?,?,?,?,?)",
+            [tuple(x) for x in data["reel_close_edges"]],
+        )
     _ins_many(
         conn,
         "INSERT INTO proof_tests(id,test_code,reel_id,run_id,break_kn,elongation_pct,grade,status,is_shadow,created_at,operator) VALUES(?,?,?,?,?,?,?,?,?,?,?)",

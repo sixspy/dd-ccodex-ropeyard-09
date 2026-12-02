@@ -25,9 +25,16 @@ TWIST_PROCESS_STEPS = [
     {"step": 2, "name": "初捻", "desc": "股线加捻至目标捻度的七成，观察气圈稳定。"},
     {"step": 3, "name": "复捻", "desc": "合股成绳，记录瞬时捻度与张力。"},
     {"step": 4, "name": "定型", "desc": "热定型或冷定型，稳定捻回。"},
-    {"step": 5, "name": "卷盘", "desc": "按米长计量落盘，写入卷盘台账。"},
-    {"step": 6, "name": "破断抽检", "desc": "按卷抽样夹具破断，分级入库。"},
-    {"step": 7, "name": "裁切发运", "desc": "按订单米长裁切，扣减余长。"},
+    {
+        "step": 5,
+        "name": "结批双写",
+        "desc": "机次结批须在同一数据库事务内双写正式主档与正式卷盘边表；"
+        "边表落库失败则主档同败回滚、零脏增。只走同事务直写一条写口，"
+        "不设影子边匣、禁止第三路；齐套灯以边表完整性为准，缺边一律判红。",
+    },
+    {"step": 6, "name": "卷盘", "desc": "按米长计量落盘，写入卷盘台账。"},
+    {"step": 7, "name": "破断抽检", "desc": "按卷抽样夹具破断，分级入库。"},
+    {"step": 8, "name": "裁切发运", "desc": "按订单米长裁切，扣减余长。"},
 ]
 
 DEFECT_CODES = [
@@ -107,9 +114,10 @@ def _fields_for(step: int) -> list[str]:
         2: ["target_tpi", "tension_n"],
         3: ["tpi_value", "machine_code"],
         4: ["note"],
-        5: ["reel_code", "length_m", "diameter_mm"],
-        6: ["break_kn", "elongation_pct", "grade"],
-        7: ["cut_m", "dest", "order_code"],
+        5: ["edge_code", "run_id", "spool_id"],
+        6: ["reel_code", "length_m", "diameter_mm"],
+        7: ["break_kn", "elongation_pct", "grade"],
+        8: ["cut_m", "dest", "order_code"],
     }
     return mapping.get(step, [])
 
